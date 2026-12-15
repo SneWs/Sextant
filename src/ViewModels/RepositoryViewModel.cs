@@ -820,6 +820,110 @@ public partial class RepositoryViewModel : ViewModelBase
         return RunAsync("Unstaging selected…", ct => Session.UnstagePathsAsync(paths, ct));
     }
 
+    /// <summary>
+    /// The file-list menu passes the row that was right-clicked.
+    /// A row inside the selection acts on every selected file that command can change.
+    /// A row outside the selection acts on that file alone.
+    /// The selection items are offered only when more than one file would change.
+    /// </summary>
+    private static bool MenuCanStage(FileRowViewModel row) =>
+        row.ShowStage && row.Kind != ChangeKind.Unmerged;
+
+    private bool CanStageSelection(FileRowViewModel? clicked) =>
+        !IsBusy && ShowingWorkingCopy && MenuRows(clicked, MenuCanStage).Count > 1;
+
+    [RelayCommand(CanExecute = nameof(CanStageSelection))]
+    private Task StageSelection(FileRowViewModel? clicked)
+    {
+        var rows = MenuRows(clicked, MenuCanStage);
+        if (rows.Count < 2 || IsBusy || !ShowingWorkingCopy)
+            return Task.CompletedTask;
+        var adding = true;
+        foreach (var row in rows)
+        {
+            if (!row.Untracked)
+                adding = false;
+        }
+
+        var paths = MenuPaths(rows);
+        return RunAsync(adding ? "Adding untracked…" : "Staging selected…", ct => Session.StagePathsAsync(paths, ct));
+    }
+
+    /// <summary>Add selected when every file the command would stage is untracked. Otherwise Stage selected.</summary>
+    internal string StageSelectionLabel(FileRowViewModel clicked)
+    {
+        var rows = MenuRows(clicked, MenuCanStage);
+        foreach (var row in rows)
+        {
+            if (!row.Untracked)
+                return "Stage selected";
+        }
+
+        return rows.Count > 0 ? "Add selected" : "Stage selected";
+    }
+
+    private bool CanUnstageSelection(FileRowViewModel? clicked) =>
+        !IsBusy && ShowingWorkingCopy && MenuRows(clicked, static row => row.ShowUnstage).Count > 1;
+
+    [RelayCommand(CanExecute = nameof(CanUnstageSelection))]
+    private Task UnstageSelection(FileRowViewModel? clicked)
+    {
+        var paths = MenuPaths(clicked, static row => row.ShowUnstage);
+        if (paths.Count < 2 || IsBusy || !ShowingWorkingCopy)
+            return Task.CompletedTask;
+        return RunAsync("Unstaging selected…", ct => Session.UnstagePathsAsync(paths, ct));
+    }
+
+    private bool CanDiscardSelectedChanges(FileRowViewModel? clicked) =>
+        !IsBusy && ShowingWorkingCopy && MenuRows(clicked, static row => row.ShowDiscard && !row.Untracked).Count > 1;
+
+    [RelayCommand(CanExecute = nameof(CanDiscardSelectedChanges))]
+    private Task DiscardSelectedChanges(FileRowViewModel? clicked)
+    {
+        var rows = MenuRows(clicked, static row => row.ShowDiscard && !row.Untracked);
+        if (rows.Count == 0 || _host.Dialogs is not { } dialogs || _session is null || IsBusy || !ShowingWorkingCopy)
+            return Task.CompletedTask;
+        var listed = MenuLabels(rows);
+        var paths = MenuGitPaths(rows);
+        return HoldFocus(async () =>
+        {
+            var single = listed.Count == 1;
+            var ok = await dialogs.ConfirmAsync(
+                single ? "Discard" : "Discard selected",
+                single
+                    ? $"Discard changes to {listed[0]}? This cannot be undone."
+                    : Listed("Discard changes to these files? This cannot be undone.", listed),
+                single ? "Discard" : "Discard selected");
+            if (!ok || _session is null)
+                return;
+            await RunAsync("Discarding…", ct => _session.DiscardTrackedPathsAsync(paths, ct));
+        });
+    }
+
+    private bool CanDeleteSelectedFiles(FileRowViewModel? clicked) =>
+        !IsBusy && ShowingWorkingCopy && MenuRows(clicked, static row => row.Untracked && row.ShowDiscard).Count > 1;
+
+    [RelayCommand(CanExecute = nameof(CanDeleteSelectedFiles))]
+    private Task DeleteSelectedFiles(FileRowViewModel? clicked)
+    {
+        var paths = MenuPaths(clicked, static row => row.Untracked && row.ShowDiscard);
+        if (paths.Count == 0 || _host.Dialogs is not { } dialogs || _session is null || IsBusy || !ShowingWorkingCopy)
+            return Task.CompletedTask;
+        return HoldFocus(async () =>
+        {
+            var single = paths.Count == 1;
+            var ok = await dialogs.ConfirmAsync(
+                single ? "Delete" : "Delete selected",
+                single
+                    ? $"Delete {paths[0]}? This cannot be undone."
+                    : Listed("Delete these untracked files? This cannot be undone.", paths),
+                single ? "Delete" : "Delete selected");
+            if (!ok || _session is null)
+                return;
+            await RunAsync("Deleting untracked…", ct => _session.DiscardUntrackedPathsAsync(paths, ct));
+        });
+    }
+
     [RelayCommand]
     private Task DiscardAll()
     {
@@ -1119,6 +1223,71 @@ public partial class RepositoryViewModel : ViewModelBase
         StageSelectedCommand.NotifyCanExecuteChanged();
         UnstageSelectedCommand.NotifyCanExecuteChanged();
         StashSelectedCommand.NotifyCanExecuteChanged();
+        StageSelectionCommand.NotifyCanExecuteChanged();
+        UnstageSelectionCommand.NotifyCanExecuteChanged();
+        DiscardSelectedChangesCommand.NotifyCanExecuteChanged();
+        DeleteSelectedFilesCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>
+    /// Files a right-click acts on. The clicked row is included when it is already selected.
+    /// Otherwise the click applies to that row and leaves the selection as it is.
+    /// </summary>
+    private List<FileRowViewModel> MenuTargets(FileRowViewModel? clicked)
+    {
+        var chosen = ChosenFiles();
+        if (clicked is { IsHeader: false } && !chosen.Exists(row => ReferenceEquals(row, clicked)))
+            return [clicked];
+        return chosen;
+    }
+
+    private List<FileRowViewModel> MenuRows(FileRowViewModel? clicked, Func<FileRowViewModel, bool> include)
+    {
+        var rows = new List<FileRowViewModel>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in MenuTargets(clicked))
+        {
+            if (!include(row) || row.Path.Length == 0 || !seen.Add(row.Path))
+                continue;
+            rows.Add(row);
+        }
+
+        return rows;
+    }
+
+    private static List<string> MenuPaths(IReadOnlyList<FileRowViewModel> rows)
+    {
+        var paths = new List<string>(rows.Count);
+        foreach (var row in rows)
+            paths.Add(row.Path);
+        return paths;
+    }
+
+    private List<string> MenuPaths(FileRowViewModel? clicked, Func<FileRowViewModel, bool> include) =>
+        MenuPaths(MenuRows(clicked, include));
+
+    private static List<string> MenuLabels(IReadOnlyList<FileRowViewModel> rows)
+    {
+        var labels = new List<string>(rows.Count);
+        foreach (var row in rows)
+            labels.Add(row.Label.Length > 0 ? row.Label : row.Path);
+        return labels;
+    }
+
+    /// <summary>The path git restores. A rename also names the old path, so that file comes back.</summary>
+    private static List<string> MenuGitPaths(IReadOnlyList<FileRowViewModel> rows)
+    {
+        var paths = new List<string>(rows.Count);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in rows)
+        {
+            if (!string.IsNullOrEmpty(row.OriginalPath) && seen.Add(row.OriginalPath))
+                paths.Add(row.OriginalPath);
+            if (row.Path.Length > 0 && seen.Add(row.Path))
+                paths.Add(row.Path);
+        }
+
+        return paths;
     }
 
     [RelayCommand(AllowConcurrentExecutions = true)]

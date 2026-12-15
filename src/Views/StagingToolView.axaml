@@ -88,9 +88,13 @@
                     <Border Background="Transparent" Padding="6,2" IsVisible="{Binding IsFile}">
                         <Border.ContextMenu>
                             <ContextMenu Opening="OnMenuOpening">
-                                <MenuItem Header="{Binding StageLabel}" Command="{Binding StageCommand}" IsVisible="{Binding ShowStage}"/>
+                                <MenuItem Tag="stage" Header="{Binding StageLabel}" Command="{Binding StageCommand}" IsVisible="{Binding ShowStage}"/>
+                                <MenuItem Tag="stage-selected" Header="Stage selected" IsVisible="False"/>
                                 <MenuItem Header="Unstage" Command="{Binding UnstageCommand}" IsVisible="{Binding ShowUnstage}"/>
-                                <MenuItem Header="{Binding DiscardLabel}" Command="{Binding DiscardCommand}" IsVisible="{Binding ShowDiscard}"/>
+                                <MenuItem Tag="unstage-selected" Header="Unstage selected" IsVisible="False"/>
+                                <MenuItem Tag="discard" Header="{Binding DiscardLabel}" Command="{Binding DiscardCommand}" IsVisible="{Binding ShowDiscard}"/>
+                                <MenuItem Tag="discard-selected" Header="Discard selected" IsVisible="False"/>
+                                <MenuItem Tag="delete-selected" Header="Delete selected" IsVisible="False"/>
                                 <MenuItem Header="{Binding MergetoolMenu}" Command="{Binding MergetoolCommand}" IsVisible="{Binding ShowMergetool}"/>
                                 <MenuItem Header="File history" Command="{Binding HistoryCommand}" IsVisible="{Binding ShowHistory}"/>
                                 <Separator IsVisible="{Binding ShowLfsMenu}"/>

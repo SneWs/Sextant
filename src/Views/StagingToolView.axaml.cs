@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Windows.Input;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -71,8 +72,10 @@ public partial class StagingToolView : UserControl
             if (list.SelectedItem is not null)
                 list.SelectedItem = null;
         }
-        else if (!ReferenceEquals(list.SelectedItem, vm.SelectedFile) && vm.Files.Contains(vm.SelectedFile))
+        else if (!ReferenceEquals(list.SelectedItem, vm.SelectedFile) && vm.Files.Contains(vm.SelectedFile)
+            && (list.SelectedItems is not { Count: > 1 } selected || !selected.Contains(vm.SelectedFile)))
         {
+            // SelectedItem replaces the selection. A multi-selection that already contains the open file stays.
             list.SelectedItem = vm.SelectedFile;
         }
     }
@@ -122,6 +125,8 @@ public partial class StagingToolView : UserControl
     private void ApplySelectedFile(FileRowViewModel? file)
     {
         if (ReferenceEquals(FileList.SelectedItem, file))
+            return;
+        if (file is not null && FileList.SelectedItems is { Count: > 1 } selected && selected.Contains(file))
             return;
         FileList.SelectedItem = file;
     }
@@ -235,5 +240,65 @@ public partial class StagingToolView : UserControl
     private ScrollViewer? FileScroll() =>
         FileList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
 
-    private void OnMenuOpening(object? sender, CancelEventArgs e) => MenuOpen.OnOpening(sender, e);
+    private void OnMenuOpening(object? sender, CancelEventArgs e)
+    {
+        MenuOpen.OnOpening(sender, e);
+        if (sender is not ContextMenu menu)
+            return;
+        // Avalonia raises Opening before the menu has a placement target. The row is the
+        // border that owns this menu, which is already on screen.
+        if (MenuRow(menu) is not { IsHeader: false } row)
+            return;
+        if (DataContext is not RepositoryViewModel vm)
+            return;
+
+        // The highlight on screen is the selection these items act on.
+        var shown = new List<FileRowViewModel>();
+        if (FileList.SelectedItems is not null)
+        {
+            foreach (var item in FileList.SelectedItems)
+            {
+                if (item is FileRowViewModel selected && !selected.IsHeader)
+                    shown.Add(selected);
+            }
+        }
+
+        vm.NoteFileSelection(vm.SelectedFile, shown);
+
+        // Stage, Unstage, Discard, and Delete stay on the clicked file. The selected
+        // items appear when more than one selected file can take that action.
+        if (Item(menu, "stage-selected") is { } stageSelected)
+            stageSelected.Header = vm.StageSelectionLabel(row);
+        Show(menu, "stage-selected", vm.StageSelectionCommand, row);
+        Show(menu, "unstage-selected", vm.UnstageSelectionCommand, row);
+        Show(menu, "discard-selected", vm.DiscardSelectedChangesCommand, row);
+        Show(menu, "delete-selected", vm.DeleteSelectedFilesCommand, row);
+    }
+
+    private FileRowViewModel? MenuRow(ContextMenu menu)
+    {
+        if (menu.PlacementTarget?.DataContext is FileRowViewModel placed)
+            return placed;
+        if (menu.DataContext is FileRowViewModel current)
+            return current;
+        foreach (var border in FileList.GetVisualDescendants().OfType<Border>())
+        {
+            if (ReferenceEquals(border.ContextMenu, menu))
+                return border.DataContext as FileRowViewModel;
+        }
+
+        return null;
+    }
+
+    private static void Show(ContextMenu menu, string tag, ICommand command, FileRowViewModel row)
+    {
+        if (Item(menu, tag) is not { } item)
+            return;
+        item.CommandParameter = row;
+        item.Command = command;
+        item.IsVisible = command.CanExecute(row);
+    }
+
+    private static MenuItem? Item(ContextMenu menu, string tag) =>
+        menu.Items.OfType<MenuItem>().FirstOrDefault(item => item.Tag as string == tag);
 }

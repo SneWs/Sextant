@@ -943,6 +943,20 @@ public sealed partial class RepositorySession : IAsyncDisposable
         return MutateAsync(command, null, cancellationToken, fallback);
     }
 
+    /// <summary>
+    /// Restores each path from HEAD in the index and the worktree.
+    /// Before the first commit, <c>git rm -f</c> removes the paths instead.
+    /// </summary>
+    public Task DiscardTrackedPathsAsync(IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    {
+        if (paths.Count == 0)
+            return Task.CompletedTask;
+        var unborn = IsUnborn();
+        var command = unborn ? GitCommands.DiscardUnbornPaths(_toplevel, paths) : GitCommands.DiscardTrackedPaths(_toplevel, paths);
+        var fallback = unborn ? null : GitCommands.DiscardUnbornPaths(_toplevel, paths);
+        return MutateAsync(command, null, cancellationToken, fallback);
+    }
+
     public Task DiscardUntrackedAsync(string path, CancellationToken cancellationToken) =>
         MutateAsync(GitCommands.DiscardUntracked(_toplevel, path), null, cancellationToken);
 
