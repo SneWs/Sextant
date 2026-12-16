@@ -46,7 +46,8 @@
             </CommandBar.Content>
         </CommandBar>
         <ListBox x:Name="FileList" ItemsSource="{Binding Files}" SelectionMode="Multiple"
-             SelectionChanged="OnFileSelectionChanged" PointerReleased="OnFilePointerReleased">
+             SelectionChanged="OnFileSelectionChanged" PointerReleased="OnFilePointerReleased"
+             GotFocus="OnFileListGotFocus" KeyDown="OnFileKeyDown">
         <ListBox.Styles>
             <Style Selector="ListBoxItem">
                 <Setter Property="Padding" Value="0"/>
@@ -97,6 +98,9 @@
                                 <MenuItem Tag="delete-selected" Header="Delete selected" IsVisible="False"/>
                                 <MenuItem Header="{Binding MergetoolMenu}" Command="{Binding MergetoolCommand}" IsVisible="{Binding ShowMergetool}"/>
                                 <MenuItem Header="File history" Command="{Binding HistoryCommand}" IsVisible="{Binding ShowHistory}"/>
+                                <Separator Tag="copy-separator" IsVisible="False"/>
+                                <MenuItem Tag="copy-path" Header="Copy path" IsVisible="False"/>
+                                <MenuItem Tag="copy-full-path" Header="Copy full path" IsVisible="False"/>
                                 <Separator IsVisible="{Binding ShowLfsMenu}"/>
                                 <MenuItem Header="Track with LFS" Command="{Binding LfsTrackCommand}" IsVisible="{Binding ShowLfsTrack}"/>
                                 <MenuItem Header="Stop tracking with LFS" Command="{Binding LfsUntrackCommand}" IsVisible="{Binding ShowLfsUntrack}"/>

@@ -1373,6 +1373,8 @@ public partial class MainViewModel : ViewModelBase, IWorkspaceHost
             _palette.Add(new PaletteItem { Title = "Commit without hooks", Run = () => tab.CommitWithoutHooksCommand.ExecuteAsync(null) });
             _palette.Add(new PaletteItem { Title = "Amend", Run = () => tab.AmendCommand.ExecuteAsync(null) });
             _palette.Add(new PaletteItem { Title = "Stage all", Run = () => tab.StageAllCommand.ExecuteAsync(null) });
+            if (tab.CanCopyFocusedFullPaths)
+                _palette.Add(new PaletteItem { Title = "Copy absolute paths", Run = tab.CopyFocusedFullPaths });
             _palette.Add(new PaletteItem { Title = "Unstage all", Run = () => tab.UnstageAllCommand.ExecuteAsync(null) });
             _palette.Add(new PaletteItem { Title = "Discard all", Run = () => tab.DiscardAllCommand.ExecuteAsync(null) });
             _palette.Add(new PaletteItem { Title = "Checkout branch", Run = tab.CheckoutFromPalette });

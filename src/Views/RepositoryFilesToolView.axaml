@@ -24,6 +24,7 @@
                              SelectedItem="{Binding SelectedRepositoryFile}"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                              DoubleTapped="OnRepositoryFileDoubleTapped" KeyDown="OnRepositoryFileKeyDown"
+                             GotFocus="OnRepositoryFilesGotFocus"
                              PointerReleased="OnRepositoryFilePointerReleased">
                         <ListBox.ItemsPanel>
                             <ItemsPanelTemplate>
@@ -53,6 +54,8 @@
                                             <MenuItem Header="Open in editor" Command="{Binding FileMenu.OpenEditorCommand}"
                                                       IsVisible="{Binding ShowOpen}"/>
                                             <Separator/>
+                                            <MenuItem Tag="copy-path" Header="Copy path" IsVisible="False"/>
+                                            <MenuItem Tag="copy-full-path" Header="Copy full path" IsVisible="False"/>
                                             <MenuItem Header="Remove file…" Command="{Binding RemoveCommand}"/>
                                         </ContextMenu>
                                     </Border.ContextMenu>

@@ -401,6 +401,83 @@ public partial class RepositoryViewModel
         });
     }
 
+    /// <summary>
+    /// Selected Files rows in tree order. A directory stays one path and does not add its children.
+    /// A right-click outside the selection copies that row alone.
+    /// </summary>
+    private List<RepositoryFileTreeItem> RepositoryCopyTargets(RepositoryFileTreeItem? clicked)
+    {
+        var selected = new HashSet<RepositoryFileTreeItem>(SelectedRepositoryFiles);
+        if (clicked is not null && !selected.Contains(clicked))
+            return clicked.Path.Length == 0 ? [] : [clicked];
+
+        var rows = new List<RepositoryFileTreeItem>();
+        foreach (var row in RepositoryFileTree)
+        {
+            if (row.Path.Length > 0 && selected.Contains(row))
+                rows.Add(row);
+        }
+
+        if (rows.Count == 0)
+        {
+            foreach (var item in SelectedRepositoryFiles)
+            {
+                if (item.Path.Length > 0)
+                    rows.Add(item);
+            }
+        }
+
+        return rows;
+    }
+
+    private bool CanCopyRepositoryPaths(RepositoryFileTreeItem? clicked) =>
+        RepositoryCopyTargets(clicked).Count > 0;
+
+    private bool CanCopyRepositoryFullPaths(RepositoryFileTreeItem? clicked)
+    {
+        if (string.IsNullOrEmpty(Toplevel))
+            return false;
+        foreach (var row in RepositoryCopyTargets(clicked))
+        {
+            if (AbsolutePath(row.Path) is not null)
+                return true;
+        }
+
+        return false;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanCopyRepositoryPaths))]
+    private Task CopyRepositoryPaths(RepositoryFileTreeItem? clicked)
+    {
+        var lines = new List<string>();
+        foreach (var row in RepositoryCopyTargets(clicked))
+            lines.Add(row.Path);
+        return lines.Count == 0 ? Task.CompletedTask : CopyText(JoinLines(lines));
+    }
+
+    [RelayCommand(CanExecute = nameof(CanCopyRepositoryFullPaths))]
+    private Task CopyRepositoryFullPaths(RepositoryFileTreeItem? clicked)
+    {
+        var lines = new List<string>();
+        foreach (var row in RepositoryCopyTargets(clicked))
+        {
+            var full = AbsolutePath(row.Path);
+            if (full is not null)
+                lines.Add(full);
+        }
+
+        return lines.Count == 0 ? Task.CompletedTask : CopyText(JoinLines(lines));
+    }
+
+    internal string CopyRepositoryPathsLabel(RepositoryFileTreeItem clicked) =>
+        RepositoryCopyTargets(clicked).Count > 1 ? "Copy paths" : "Copy path";
+
+    internal string CopyRepositoryFullPathsLabel(RepositoryFileTreeItem clicked) =>
+        RepositoryCopyTargets(clicked).Count > 1 ? "Copy full paths" : "Copy full path";
+
+    internal bool RepositoryCopyUsesSelection(RepositoryFileTreeItem clicked) =>
+        SelectedRepositoryFiles.Contains(clicked);
+
     private async Task ChangeRepositoryLockAsync(string path, bool unlock, bool force)
     {
         if (_session is null || IsBusy)

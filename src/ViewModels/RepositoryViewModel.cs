@@ -55,6 +55,7 @@ public partial class RepositoryViewModel : ViewModelBase
     private FileRowViewModel? _keptFile;
     private readonly List<FileRowViewModel> _chosenFiles = [];
     private bool _fileSelectionFromView;
+    private bool _copyFromFiles;
     private bool _branchUnborn;
     private bool _diffReady;
     private bool _allFilesShown;
@@ -1227,7 +1228,96 @@ public partial class RepositoryViewModel : ViewModelBase
         UnstageSelectionCommand.NotifyCanExecuteChanged();
         DiscardSelectedChangesCommand.NotifyCanExecuteChanged();
         DeleteSelectedFilesCommand.NotifyCanExecuteChanged();
+        CopyPathsCommand.NotifyCanExecuteChanged();
+        CopyFullPathsCommand.NotifyCanExecuteChanged();
     }
+
+    /// <summary>
+    /// The list that last had focus. The command palette copies that selection.
+    /// </summary>
+    public void NoteCopySurface(bool files) => _copyFromFiles = files;
+
+    public bool CanCopyFocusedFullPaths =>
+        _copyFromFiles ? CanCopyRepositoryFullPaths(null) : CanCopyFullPaths(null);
+
+    public Task CopyFocusedFullPaths() =>
+        _copyFromFiles ? CopyRepositoryFullPaths(null) : CopyFullPaths(null);
+
+    /// <summary>
+    /// Selected file rows in the order the Changes list shows them. Each row keeps its own line,
+    /// so a path selected in both Staged and Unstaged is copied twice.
+    /// </summary>
+    private List<FileRowViewModel> CopyTargets(FileRowViewModel? clicked)
+    {
+        var wanted = new HashSet<FileRowViewModel>(MenuTargets(clicked));
+        var rows = new List<FileRowViewModel>();
+        foreach (var row in Files)
+        {
+            if (!row.IsHeader && row.Path.Length > 0 && wanted.Contains(row))
+                rows.Add(row);
+        }
+
+        return rows;
+    }
+
+    private bool CanCopyPaths(FileRowViewModel? clicked) => CopyTargets(clicked).Count > 0;
+
+    private bool CanCopyFullPaths(FileRowViewModel? clicked)
+    {
+        if (string.IsNullOrEmpty(Toplevel))
+            return false;
+        foreach (var row in CopyTargets(clicked))
+        {
+            if (AbsolutePath(row.Path) is not null)
+                return true;
+        }
+
+        return false;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanCopyPaths))]
+    private Task CopyPaths(FileRowViewModel? clicked)
+    {
+        var lines = new List<string>();
+        foreach (var row in CopyTargets(clicked))
+            lines.Add(row.Path);
+        return lines.Count == 0 ? Task.CompletedTask : CopyText(JoinLines(lines));
+    }
+
+    [RelayCommand(CanExecute = nameof(CanCopyFullPaths))]
+    private Task CopyFullPaths(FileRowViewModel? clicked)
+    {
+        var lines = AbsoluteLines(CopyTargets(clicked));
+        return lines.Count == 0 ? Task.CompletedTask : CopyText(JoinLines(lines));
+    }
+
+    internal string CopyPathsLabel(FileRowViewModel clicked) =>
+        CopyTargets(clicked).Count > 1 ? "Copy paths" : "Copy path";
+
+    internal string CopyFullPathsLabel(FileRowViewModel clicked) =>
+        CopyTargets(clicked).Count > 1 ? "Copy full paths" : "Copy full path";
+
+    internal bool CopyUsesSelection(FileRowViewModel clicked) =>
+        ChosenFiles().Exists(row => ReferenceEquals(row, clicked));
+
+    private string? AbsolutePath(string relative) =>
+        string.IsNullOrEmpty(Toplevel) ? null : DesktopOpen.FullPath(Toplevel, relative);
+
+    private List<string> AbsoluteLines(IReadOnlyList<FileRowViewModel> rows)
+    {
+        var lines = new List<string>(rows.Count);
+        foreach (var row in rows)
+        {
+            var full = AbsolutePath(row.Path);
+            if (full is not null)
+                lines.Add(full);
+        }
+
+        return lines;
+    }
+
+    private static string JoinLines(IReadOnlyList<string> lines) =>
+        string.Join(Environment.NewLine, lines);
 
     /// <summary>
     /// Files a right-click acts on. The clicked row is included when it is already selected.
