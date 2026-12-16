@@ -7,6 +7,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Sextant.ViewModels;
+using Sextant;
 
 namespace Sextant.Views;
 
@@ -273,6 +274,33 @@ public partial class StagingToolView : UserControl
         Show(menu, "unstage-selected", vm.UnstageSelectionCommand, row);
         Show(menu, "discard-selected", vm.DiscardSelectedChangesCommand, row);
         Show(menu, "delete-selected", vm.DeleteSelectedFilesCommand, row);
+
+        var copiesSelection = vm.CopyUsesSelection(row);
+        ShowCopy(menu, "copy-path", vm.CopyPathsLabel(row), vm.CopyPathsCommand, row, shortcut: false);
+        ShowCopy(menu, "copy-full-path", vm.CopyFullPathsLabel(row), vm.CopyFullPathsCommand, row, copiesSelection);
+        if (menu.Items.OfType<Separator>().FirstOrDefault(item => item.Tag as string == "copy-separator") is { } separator)
+        {
+            var path = Item(menu, "copy-path");
+            var full = Item(menu, "copy-full-path");
+            separator.IsVisible = path is { IsVisible: true } || full is { IsVisible: true };
+        }
+    }
+
+    private void OnFileListGotFocus(object? sender, FocusChangedEventArgs e)
+    {
+        if (DataContext is RepositoryViewModel vm)
+            vm.NoteCopySurface(files: false);
+    }
+
+    private void OnFileKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (!AppGestures.Matches(e, Key.C) || DataContext is not RepositoryViewModel vm)
+            return;
+        vm.NoteCopySurface(files: false);
+        if (!vm.CopyFullPathsCommand.CanExecute(null))
+            return;
+        e.Handled = true;
+        vm.CopyFullPathsCommand.Execute(null);
     }
 
     private FileRowViewModel? MenuRow(ContextMenu menu)
@@ -297,6 +325,17 @@ public partial class StagingToolView : UserControl
         item.CommandParameter = row;
         item.Command = command;
         item.IsVisible = command.CanExecute(row);
+    }
+
+    private static void ShowCopy(ContextMenu menu, string tag, string header, ICommand command, object parameter, bool shortcut)
+    {
+        if (Item(menu, tag) is not { } item)
+            return;
+        item.Header = header;
+        item.CommandParameter = parameter;
+        item.Command = command;
+        item.IsVisible = command.CanExecute(parameter);
+        item.InputGesture = shortcut ? AppGestures.CommandKey(Key.C) : null;
     }
 
     private static MenuItem? Item(ContextMenu menu, string tag) =>
