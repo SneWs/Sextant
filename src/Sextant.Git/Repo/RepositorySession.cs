@@ -50,6 +50,11 @@ public sealed partial class RepositorySession : IAsyncDisposable
     private TimeSpan _statusDuration;
     private PerformanceSuggestion? _suggestion;
     private string _tipSignature = "";
+    // Broad history (many branches still visible) remembers how far git was read and which
+    // commits those visible tips can reach. Named tips do not need either.
+    private int _historyRawSkip;
+    private bool _historyNamedTips;
+    private VisibleCommitFilter? _historyFilter;
 
     private RepositorySession(GitProcessRunner runner, string executable, WslGit? wsl = null)
     {
@@ -575,11 +580,16 @@ public sealed partial class RepositorySession : IAsyncDisposable
         RunAsync(async ct =>
         {
             string[] previous;
+            string previousTips;
             lock (_stateLock)
             {
                 previous = _hiddenBranches.ToArray();
+                previousTips = _tipSignature;
                 if (!ReplaceHidden(hidden))
                     return;
+                // Drop hidden tips from the signature now. A later refresh then ignores
+                // a move of a branch that is already off the graph.
+                _tipSignature = Tips(_branch, _refs);
             }
 
             try
@@ -589,7 +599,11 @@ public sealed partial class RepositorySession : IAsyncDisposable
             catch
             {
                 lock (_stateLock)
+                {
                     RestoreHidden(previous);
+                    _tipSignature = previousTips;
+                }
+
                 throw;
             }
         }, cancellationToken);
@@ -1418,18 +1432,18 @@ public sealed partial class RepositorySession : IAsyncDisposable
             _gitDirectory = RepoPath.Normalize(HostPath(Encoding.UTF8.GetString(dir.Stdout).Trim()));
             await ReloadConfigAsync(ct).ConfigureAwait(false);
             // Status, tags, and history share the read slots. The file list can paint
-            // as soon as status exists. The other two keep running.
+            // as soon as status exists. Hidden branches wait for the ref list so the walk
+            // names the visible tips once, instead of logging before those tips exist.
+            var deferLog = BranchVisibility.HidesGraphBranch(_hiddenBranches);
             var statusTask = QueryStatusAsync(ct);
             var refsTask = QueryRefsAsync(ct);
-            var logTask = QueryLogAsync(0, HistoryLimits.FirstPage, ct);
+            var logTask = deferLog ? null : QueryLogAsync(0, HistoryLimits.FirstPage, ct, fresh: true);
             var status = await statusTask.ConfigureAwait(false);
             lock (_stateLock)
                 ApplyStatus(status);
             shell?.TrySetResult(this);
 
-            await WhenAll(refsTask, logTask).ConfigureAwait(false);
             var refs = await refsTask.ConfigureAwait(false);
-            var log = await logTask.ConfigureAwait(false);
             var includeStash = refs.Refs.Any(reference => reference.Name == "refs/stash");
             lock (_stateLock)
             {
@@ -1440,15 +1454,25 @@ public sealed partial class RepositorySession : IAsyncDisposable
                 _worktrees = refs.Worktrees.ToList();
                 _includeStash = includeStash;
                 _tipSignature = Tips(_branch, _refs);
-                _lanes.Reset();
-                _commits = Build(_lanes, log.Commits);
-                _historyEnded = log.Ended;
-                _historyCapped = false;
-                _historyGeneration = 1;
             }
 
-            if (includeStash)
-                await ReloadHistoryCoreAsync(ct).ConfigureAwait(false);
+            if (logTask is null)
+            {
+                var log = await QueryLogAsync(0, HistoryLimits.FirstPage, ct, fresh: true).ConfigureAwait(false);
+                lock (_stateLock)
+                    StoreHistory(log, resetGeneration: true);
+            }
+            else
+            {
+                var log = await logTask.ConfigureAwait(false);
+                if (includeStash)
+                    await ReloadHistoryCoreAsync(ct).ConfigureAwait(false);
+                else
+                {
+                    lock (_stateLock)
+                        StoreHistory(log, resetGeneration: true);
+                }
+            }
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -1516,15 +1540,9 @@ public sealed partial class RepositorySession : IAsyncDisposable
 
     private async Task ReloadHistoryCoreAsync(CancellationToken cancellationToken)
     {
-        var page = await QueryLogAsync(0, HistoryLimits.FirstPage, cancellationToken).ConfigureAwait(false);
+        var page = await QueryLogAsync(0, HistoryLimits.FirstPage, cancellationToken, fresh: true).ConfigureAwait(false);
         lock (_stateLock)
-        {
-            _historyGeneration++;
-            _lanes.Reset();
-            _commits = Build(_lanes, page.Commits);
-            _historyEnded = page.Ended;
-            _historyCapped = false;
-        }
+            StoreHistory(page, resetGeneration: false);
     }
 
     private async Task<bool> LoadMoreCoreAsync(bool pastCap, CancellationToken cancellationToken)
@@ -1541,21 +1559,54 @@ public sealed partial class RepositorySession : IAsyncDisposable
                 return false;
             }
 
-            skip = _commits.Count;
+            // A filtered page's git skip counts raw commits, including ones that were dropped.
+            skip = _historyNamedTips || _historyFilter is null ? _commits.Count : _historyRawSkip;
             generation = _historyGeneration;
         }
 
-        var page = await QueryLogAsync(skip, HistoryLimits.Page, cancellationToken).ConfigureAwait(false);
+        var page = await QueryLogAsync(skip, HistoryLimits.Page, cancellationToken, fresh: false).ConfigureAwait(false);
         lock (_stateLock)
         {
             if (generation != _historyGeneration)
                 return false;
+            if (page.RestartNamed)
+            {
+                _lanes.Reset();
+                _commits = Build(_lanes, page.Commits);
+                _historyEnded = page.Ended;
+                _historyCapped = !page.Ended && _commits.Count >= HistoryLimits.SoftCap;
+                RememberWalk(page);
+                _historyGeneration++;
+                return page.Commits.Count > 0;
+            }
+
             foreach (var commit in page.Commits)
                 _commits.Add(new GraphCommit { Commit = commit, Lanes = _lanes.Assign(commit) });
             _historyEnded = page.Ended;
             _historyCapped = !page.Ended && _commits.Count >= HistoryLimits.SoftCap;
+            RememberWalk(page);
             return page.Commits.Count > 0;
         }
+    }
+
+    private void StoreHistory(LogLoad page, bool resetGeneration)
+    {
+        if (resetGeneration)
+            _historyGeneration = 1;
+        else
+            _historyGeneration++;
+        _lanes.Reset();
+        _commits = Build(_lanes, page.Commits);
+        _historyEnded = page.Ended;
+        _historyCapped = false;
+        RememberWalk(page);
+    }
+
+    private void RememberWalk(LogLoad page)
+    {
+        _historyNamedTips = page.NamedTips;
+        _historyFilter = page.NamedTips ? null : page.Filter;
+        _historyRawSkip = page.NamedTips || page.Filter is null ? 0 : page.RawConsumed;
     }
 
     private async Task<StatusLoad> QueryStatusAsync(CancellationToken cancellationToken)
@@ -1661,15 +1712,18 @@ public sealed partial class RepositorySession : IAsyncDisposable
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<LogLoad> QueryLogAsync(int skip, int count, CancellationToken cancellationToken)
+    private async Task<LogLoad> QueryLogAsync(int skip, int count, CancellationToken cancellationToken, bool fresh)
     {
         HistoryQuery? query;
         bool includeStash;
         bool currentHidden;
         bool firstParent;
+        bool namedTips;
+        bool broad;
         string[]? hidden;
         string[]? visibleBranches;
         IReadOnlyList<string>? visibleStashes;
+        VisibleCommitFilter? filter = null;
         lock (_stateLock)
         {
             query = _historyQuery;
@@ -1681,6 +1735,21 @@ public sealed partial class RepositorySession : IAsyncDisposable
             // A pinned revision is its own walk. One visible branch otherwise follows that branch only.
             firstParent = query?.Revision is null && query?.ShaLookup != true
                 && BranchVisibility.OnlyOneBranch(_refs, _hiddenBranches);
+            var hides = BranchVisibility.HidesGraphBranch(hidden);
+            var restricted = query is { Revision: null, ShaLookup: false }
+                && (query.Grep is not null || query.Author is not null || query.LogPath is not null);
+            // Search and file history name the visible tips so git's own walk is the reachable set.
+            // A fresh graph load decides again. Load more keeps a fallback that already switched.
+            var forceNamed = restricted || (!fresh && _historyNamedTips);
+            namedTips = hides && (forceNamed || VisibleCommitFilter.UseNamedTips(visibleBranches));
+            broad = hides && !namedTips && query?.Revision is null && query?.ShaLookup != true;
+            if (broad)
+            {
+                var head = query?.Revision is null && !currentHidden;
+                filter = !fresh && _historyFilter is not null
+                    ? _historyFilter.Clone()
+                    : CreateHistoryFilter(head, firstParent);
+            }
         }
 
         var path = query?.LogPath;
@@ -1697,16 +1766,16 @@ public sealed partial class RepositorySession : IAsyncDisposable
 
                 var sha = _encoding.GetString(resolved.Stdout).Trim();
                 Track(resolved);
-                var found = await ReadLogAsync(token, 0, 1, includeHead: false, includeStash: false, sha, null, null, path, null, null, null).ConfigureAwait(false);
-                return new LogLoad(found.Commits, true);
+                var found = await ReadLogOnceAsync(token, 0, 1, includeHead: false, includeStash: false, sha, null, null, path, null, null, null).ConfigureAwait(false);
+                return new LogLoad(found.Commits, true, found.Commits.Count);
             }
 
             if (query is { MatchSubjectOrAuthor: true })
             {
                 var take = skip + count;
                 var head = query.Revision is null && !currentHidden;
-                var bySubject = await ReadLogAsync(token, 0, take, head, includeStash, query.Revision, query.Grep, null, path, hidden, visibleBranches, visibleStashes, firstParent).ConfigureAwait(false);
-                var byAuthor = await ReadLogAsync(token, 0, take, head, includeStash, query.Revision, null, query.Author, path, hidden, visibleBranches, visibleStashes, firstParent).ConfigureAwait(false);
+                var bySubject = await ReadLogOnceAsync(token, 0, take, head, includeStash, query.Revision, query.Grep, null, path, hidden, visibleBranches, visibleStashes, firstParent, namedTips).ConfigureAwait(false);
+                var byAuthor = await ReadLogOnceAsync(token, 0, take, head, includeStash, query.Revision, null, query.Author, path, hidden, visibleBranches, visibleStashes, firstParent, namedTips).ConfigureAwait(false);
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var merged = new List<CommitRecord>();
                 foreach (var commit in bySubject.Commits.Concat(byAuthor.Commits).OrderByDescending(commit => commit.AuthorUnixSeconds))
@@ -1717,11 +1786,24 @@ public sealed partial class RepositorySession : IAsyncDisposable
 
                 var page = merged.Skip(skip).Take(count).ToList();
                 var ended = bySubject.Ended && byAuthor.Ended;
-                return new LogLoad(page, ended);
+                return new LogLoad(page, ended, page.Count, NamedTips: namedTips);
             }
 
             var includeHead = query?.Revision is null && !currentHidden;
-            return await ReadLogAsync(
+            if (broad && filter is not null)
+            {
+                var filtered = await ReadFilteredAsync(
+                    token, skip, count, includeHead, includeStash, query?.Grep, query?.Author, path,
+                    hidden, visibleBranches, visibleStashes, firstParent, filter).ConfigureAwait(false);
+                if (!filtered.RestartNamed)
+                    return filtered;
+                var named = await ReadLogOnceAsync(
+                    token, 0, count, includeHead, includeStash, null, query?.Grep, query?.Author, path,
+                    hidden, visibleBranches, visibleStashes, firstParent, namedTips: true).ConfigureAwait(false);
+                return new LogLoad(named.Commits, named.Ended, named.Commits.Count, NamedTips: true, RestartNamed: true);
+            }
+
+            var walked = await ReadLogOnceAsync(
                 token,
                 skip,
                 count,
@@ -1734,7 +1816,9 @@ public sealed partial class RepositorySession : IAsyncDisposable
                 hidden,
                 visibleBranches,
                 visibleStashes,
-                firstParent).ConfigureAwait(false);
+                firstParent,
+                namedTips).ConfigureAwait(false);
+            return walked with { NamedTips = namedTips };
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -1756,7 +1840,58 @@ public sealed partial class RepositorySession : IAsyncDisposable
         return _stashes.Where(stash => !hidden.Contains(stash.Sha)).Select(stash => stash.Ref).ToArray();
     }
 
-    private async Task<LogLoad> ReadLogAsync(
+    private async Task<LogLoad> ReadFilteredAsync(
+        CancellationToken token,
+        int skip,
+        int count,
+        bool includeHead,
+        bool includeStash,
+        string? grep,
+        string? author,
+        string? path,
+        IReadOnlyCollection<string>? hiddenBranches,
+        IReadOnlyCollection<string>? visibleBranches,
+        IReadOnlyList<string>? visibleStashes,
+        bool firstParent,
+        VisibleCommitFilter filter)
+    {
+        var kept = new List<CommitRecord>(Math.Min(count, 256));
+        var consumed = 0;
+        var cap = Math.Max(count, count * VisibleCommitFilter.ScanFactor);
+        // One page-sized read covers the usual graph. A second read takes the rest of the cap.
+        // More than that would rewalk from the start, because git --skip walks and discards.
+        while (kept.Count < count && consumed < cap)
+        {
+            var remaining = cap - consumed;
+            var want = consumed == 0 ? Math.Min(count, remaining) : remaining;
+            var raw = await ReadLogOnceAsync(
+                token, skip + consumed, want, includeHead, includeStash, null, grep, author, path,
+                hiddenBranches, visibleBranches, visibleStashes, firstParent, namedTips: false).ConfigureAwait(false);
+            var index = 0;
+            foreach (var commit in raw.Commits)
+            {
+                index++;
+                var record = firstParent ? FirstParent(commit) : commit;
+                if (!filter.Keep(record))
+                    continue;
+                kept.Add(record);
+                if (kept.Count == count)
+                    break;
+            }
+
+            consumed += kept.Count == count ? index : raw.Commits.Count;
+            if (kept.Count == count)
+                return new LogLoad(kept, false, skip + consumed, filter);
+            if (raw.Ended)
+                return new LogLoad(kept, true, skip + consumed, filter);
+        }
+
+        if (VisibleCommitFilter.RestartNamed(kept.Count, gitHasMore: true, consumed, count))
+            return new LogLoad([], false, skip + consumed, filter, RestartNamed: true);
+        return new LogLoad(kept, false, skip + consumed, filter);
+    }
+
+    private async Task<LogLoad> ReadLogOnceAsync(
         CancellationToken token,
         int skip,
         int count,
@@ -1769,10 +1904,11 @@ public sealed partial class RepositorySession : IAsyncDisposable
         IReadOnlyCollection<string>? hiddenBranches,
         IReadOnlyCollection<string>? visibleBranches,
         IReadOnlyList<string>? visibleStashes,
-        bool firstParent = false)
+        bool firstParent = false,
+        bool namedTips = false)
     {
         var invocation = GitCommands.LogInvocation(
-            _toplevel, skip, count, includeHead, includeStash, revision, grep, author, path, hiddenBranches, visibleStashes, firstParent, visibleBranches);
+            _toplevel, skip, count, includeHead, includeStash, revision, grep, author, path, hiddenBranches, visibleStashes, firstParent, visibleBranches, namedTips);
         // Parse each record as git writes it. The process stdout is not kept beside the commits.
         IReadOnlyList<CommitRecord>? parsed = null;
         var output = await ExecuteConsumingAsync(
@@ -1784,7 +1920,7 @@ public sealed partial class RepositorySession : IAsyncDisposable
         {
             parsed = null;
             invocation = GitCommands.LogInvocation(
-                _toplevel, skip, count, includeHead: false, includeStash, revision, grep, author, path, hiddenBranches, visibleStashes, firstParent, visibleBranches);
+                _toplevel, skip, count, includeHead: false, includeStash, revision, grep, author, path, hiddenBranches, visibleStashes, firstParent, visibleBranches, namedTips);
             output = await ExecuteConsumingAsync(
                 invocation.Arguments,
                 invocation.StandardInput,
@@ -1804,7 +1940,34 @@ public sealed partial class RepositorySession : IAsyncDisposable
         var commits = parsed ?? [];
         if (firstParent)
             commits = commits.Select(FirstParent).ToList();
-        return new LogLoad(commits, commits.Count < count);
+        return new LogLoad(commits, commits.Count < count, commits.Count);
+    }
+
+    private VisibleCommitFilter CreateHistoryFilter(bool includeHead, bool firstParent)
+    {
+        var tips = new List<string>();
+        foreach (var reference in _refs)
+        {
+            if (!BranchVisibility.IsGraphBranch(reference.Name) || _hiddenBranches.Contains(reference.Name))
+                continue;
+            if (reference.Oid.Length > 0)
+                tips.Add(reference.Oid);
+        }
+
+        if (includeHead && !string.IsNullOrEmpty(_branch.Oid))
+            tips.Add(_branch.Oid);
+        if (_includeStash)
+        {
+            foreach (var stash in _stashes)
+            {
+                if (_hiddenBranches.Contains(BranchVisibility.StashToken(stash.Sha)))
+                    continue;
+                if (stash.Sha.Length > 0)
+                    tips.Add(stash.Sha);
+            }
+        }
+
+        return new VisibleCommitFilter(tips, firstParent);
     }
 
     /// <summary>
@@ -2183,11 +2346,17 @@ public sealed partial class RepositorySession : IAsyncDisposable
         return rows;
     }
 
-    private static string Tips(BranchHeader branch, IReadOnlyList<GitRef> refs)
+    private string Tips(BranchHeader branch, IReadOnlyList<GitRef> refs)
     {
         var builder = new StringBuilder(branch.Oid);
         foreach (var reference in refs.OrderBy(reference => reference.Name, StringComparer.Ordinal))
+        {
+            // A hidden branch moving does not change the commits on screen, so refresh skips the log.
+            if (BranchVisibility.IsGraphBranch(reference.Name) && _hiddenBranches.Contains(reference.Name))
+                continue;
             builder.Append('|').Append(reference.Name).Append('=').Append(reference.Oid);
+        }
+
         return builder.ToString();
     }
 
@@ -2223,5 +2392,11 @@ public sealed partial class RepositorySession : IAsyncDisposable
         IReadOnlyList<SubmoduleEntry> Submodules,
         IReadOnlyList<WorktreeEntry> Worktrees);
 
-    private readonly record struct LogLoad(IReadOnlyList<CommitRecord> Commits, bool Ended);
+    private readonly record struct LogLoad(
+        IReadOnlyList<CommitRecord> Commits,
+        bool Ended,
+        int RawConsumed = 0,
+        VisibleCommitFilter? Filter = null,
+        bool NamedTips = false,
+        bool RestartNamed = false);
 }

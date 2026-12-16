@@ -79,7 +79,8 @@ public static class GitCommands
         IReadOnlyCollection<string>? hiddenBranches = null,
         IReadOnlyList<string>? visibleStashes = null,
         bool firstParent = false,
-        IReadOnlyCollection<string>? visibleBranches = null) =>
+        IReadOnlyCollection<string>? visibleBranches = null,
+        bool namedTips = false) =>
         LogInvocation(
             toplevel,
             skip,
@@ -93,17 +94,21 @@ public static class GitCommands
             hiddenBranches,
             visibleStashes,
             firstParent,
-            visibleBranches).Arguments;
+            visibleBranches,
+            namedTips).Arguments;
 
     /// <summary>
-    /// Windows CreateProcess rejects a command line longer than 32767 characters. A repository
-    /// with thousands of hidden branches used to pass each one as <c>--exclude</c> twice.
+    /// Windows CreateProcess rejects a command line longer than 32767 characters.
+    /// Visible tip names that do not fit are handed to <c>git log --stdin</c>.
     /// </summary>
     public const int MaxCommandLine = 24000;
 
     /// <summary>
     /// The history walk. <see cref="GitInvocation.StandardInput"/> is set when the visible tips
     /// themselves do not fit on the command line, and <c>git log --stdin</c> reads them.
+    /// A hidden branch is not passed as <c>--exclude</c>. That still makes git enumerate every
+    /// remaining branch. A small visible set is named. A large one uses <c>--branches</c> and
+    /// the caller drops commits those tips cannot reach.
     /// </summary>
     public static GitInvocation LogInvocation(
         string toplevel,
@@ -118,7 +123,8 @@ public static class GitCommands
         IReadOnlyCollection<string>? hiddenBranches = null,
         IReadOnlyList<string>? visibleStashes = null,
         bool firstParent = false,
-        IReadOnlyCollection<string>? visibleBranches = null)
+        IReadOnlyCollection<string>? visibleBranches = null,
+        bool namedTips = false)
     {
         // An unborn HEAD (fresh init, or an orphan branch) is not a revision. Passing it
         // makes log exit 128 with "ambiguous argument 'HEAD'" before --branches is considered.
@@ -135,34 +141,45 @@ public static class GitCommands
             return new GitInvocation(arguments, null);
         }
 
-        var excluded = ExcludePatterns(hiddenBranches);
-        if (includeHead)
-            arguments.Add("HEAD");
-        if (excluded.Count == 0)
+        if (BranchVisibility.HidesGraphBranch(hiddenBranches))
         {
+            if (namedTips || VisibleCommitFilter.UseNamedTips(visibleBranches))
+            {
+                return WalkVisible(
+                    toplevel,
+                    skip,
+                    count,
+                    includeHead,
+                    includeStash,
+                    grep,
+                    author,
+                    path,
+                    visibleStashes,
+                    firstParent,
+                    visibleBranches ?? []);
+            }
+
+            // Tags stay out while a branch is hidden, or a tag would add that branch's tip.
+            // The caller keeps a commit only when a visible tip can reach it.
+            if (includeHead)
+                arguments.Add("HEAD");
             arguments.Add("--branches");
-            arguments.Add("--tags");
             arguments.Add("--remotes");
-        }
-        else
-        {
-            // --exclude applies only to the next --branches or --remotes, then git clears it.
-            // Tags stay out while a branch is hidden, or a tag would bring that branch's commits back.
-            // refs/remotes/*/HEAD is not a row the user can hide, and --remotes would walk it anyway.
-            // A stash revision is explicit, so its eye decides whether it is a root.
-            AddExcludes(arguments, excluded);
-            arguments.Add("--branches");
-            AddExcludes(arguments, excluded);
-            arguments.Add("--exclude=*/HEAD");
-            arguments.Add("--remotes");
+            foreach (var stash in StashTips(includeStash, visibleStashes))
+                arguments.Add(stash);
+            AppendLogTail(arguments, grep, author, count, skip, path);
+            return new GitInvocation(arguments, null);
         }
 
+        if (includeHead)
+            arguments.Add("HEAD");
+        arguments.Add("--branches");
+        arguments.Add("--tags");
+        arguments.Add("--remotes");
         foreach (var stash in StashTips(includeStash, visibleStashes))
             arguments.Add(stash);
         AppendLogTail(arguments, grep, author, count, skip, path);
-        if (excluded.Count == 0 || visibleBranches is null || QuotedLength(arguments) <= MaxCommandLine)
-            return new GitInvocation(arguments, null);
-        return WalkVisible(toplevel, skip, count, includeHead, includeStash, grep, author, path, visibleStashes, firstParent, visibleBranches);
+        return new GitInvocation(arguments, null);
     }
 
     /// <summary>
@@ -309,27 +326,6 @@ public static class GitCommands
         }
 
         return length;
-    }
-
-    private static void AddExcludes(List<string> arguments, IReadOnlyList<string> patterns)
-    {
-        foreach (var pattern in patterns)
-            arguments.Add("--exclude=" + pattern);
-    }
-
-    private static IReadOnlyList<string> ExcludePatterns(IReadOnlyCollection<string>? hiddenBranches)
-    {
-        if (hiddenBranches is null || hiddenBranches.Count == 0)
-            return [];
-        var patterns = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var name in hiddenBranches)
-        {
-            var pattern = BranchVisibility.ExcludePattern(name);
-            if (!string.IsNullOrEmpty(pattern))
-                patterns.Add(pattern);
-        }
-
-        return patterns.Count == 0 ? [] : patterns.ToArray();
     }
 
     /// <summary>
