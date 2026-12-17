@@ -9,7 +9,7 @@ namespace Sextant.Git.Tests;
 public class BranchVisibilityTests
 {
     [Fact]
-    public void Log_arguments_exclude_hidden_branches_and_keep_the_default_walk()
+    public void Log_names_a_few_visible_branches_and_keeps_the_open_walk()
     {
         var open = GitCommands.Log("repo", 0, 10).ToList();
         Assert.Contains("--tags", open);
@@ -21,25 +21,40 @@ public class BranchVisibilityTests
             "repo",
             0,
             10,
-            hiddenBranches: ["refs/heads/feature/grass", "refs/remotes/origin/side", "refs/tags/v1", "refs/remotes/origin/HEAD"]);
-        Assert.Equal(
-            ["--exclude=feature/grass", "--exclude=origin/side", "--exclude=feature/grass", "--exclude=origin/side", "--exclude=*/HEAD"],
-            hidden.Where(argument => argument.StartsWith("--exclude=", StringComparison.Ordinal)).ToArray());
-        var hiddenList = hidden.ToList();
-        Assert.Contains("HEAD", hiddenList);
-        Assert.Contains("--branches", hiddenList);
-        Assert.Contains("--remotes", hiddenList);
-        Assert.DoesNotContain("--tags", hiddenList);
-        Assert.DoesNotContain("--first-parent", hiddenList);
-        Assert.True(hiddenList.IndexOf("--branches") < hiddenList.IndexOf("--exclude=*/HEAD"));
-        Assert.True(hiddenList.IndexOf("--exclude=*/HEAD") < hiddenList.LastIndexOf("--remotes"));
+            hiddenBranches: ["refs/heads/feature/grass", "refs/remotes/origin/side", "refs/tags/v1", "refs/remotes/origin/HEAD"],
+            visibleBranches: ["refs/heads/main", "refs/heads/keep", "refs/tags/v1", "refs/remotes/origin/HEAD"]).ToList();
+        Assert.Contains("HEAD", hidden);
+        Assert.Contains("refs/heads/keep", hidden);
+        Assert.Contains("refs/heads/main", hidden);
+        Assert.DoesNotContain("refs/tags/v1", hidden);
+        Assert.DoesNotContain("refs/remotes/origin/HEAD", hidden);
+        Assert.DoesNotContain("--branches", hidden);
+        Assert.DoesNotContain("--remotes", hidden);
+        Assert.DoesNotContain("--tags", hidden);
+        Assert.DoesNotContain("--first-parent", hidden);
+        Assert.DoesNotContain(hidden, argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
         Assert.Contains("--first-parent", GitCommands.Log("repo", 0, 10, firstParent: true));
 
-        var withoutHead = GitCommands.Log("repo", 0, 10, includeHead: false, includeStash: true, hiddenBranches: ["refs/heads/main"]);
+        var headOnly = GitCommands.Log("repo", 0, 10, hiddenBranches: ["refs/heads/feature/grass"]).ToList();
+        Assert.Contains("HEAD", headOnly);
+        Assert.DoesNotContain("--branches", headOnly);
+        Assert.DoesNotContain("--tags", headOnly);
+        Assert.DoesNotContain(headOnly, argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
+
+        var withoutHead = GitCommands.Log(
+            "repo",
+            0,
+            10,
+            includeHead: false,
+            includeStash: true,
+            hiddenBranches: ["refs/heads/main"],
+            visibleBranches: ["refs/heads/other"]);
         Assert.DoesNotContain(withoutHead, argument => argument == "HEAD");
+        Assert.Contains("refs/heads/other", withoutHead);
         Assert.Contains("refs/stash", withoutHead);
         Assert.DoesNotContain("--tags", withoutHead);
-        Assert.Contains("--exclude=main", withoutHead);
+        Assert.DoesNotContain("--branches", withoutHead);
+        Assert.DoesNotContain(withoutHead, argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
 
         var oneStash = GitCommands.Log(
             "repo",
@@ -47,10 +62,13 @@ public class BranchVisibilityTests
             10,
             includeStash: true,
             hiddenBranches: ["refs/heads/main"],
+            visibleBranches: ["refs/heads/other"],
             visibleStashes: ["stash@{1}"]);
         Assert.Contains("stash@{1}", oneStash);
+        Assert.Contains("refs/heads/other", oneStash);
         Assert.DoesNotContain("refs/stash", oneStash);
         Assert.DoesNotContain("--tags", oneStash);
+        Assert.DoesNotContain(oneStash, argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
 
         var noStash = GitCommands.Log("repo", 0, 10, includeStash: true, visibleStashes: []);
         Assert.DoesNotContain("refs/stash", noStash);
@@ -95,8 +113,10 @@ public class BranchVisibilityTests
             10,
             hiddenBranches: ["refs/heads/feature/grass"],
             visibleBranches: ["refs/heads/main"]);
-        Assert.Contains("--exclude=feature/grass", stillShort.Arguments);
-        Assert.Contains("--branches", stillShort.Arguments);
+        Assert.Contains("refs/heads/main", stillShort.Arguments);
+        Assert.Contains("HEAD", stillShort.Arguments);
+        Assert.DoesNotContain("--branches", stillShort.Arguments);
+        Assert.DoesNotContain(stillShort.Arguments, argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
         Assert.Null(stillShort.StandardInput);
 
         var nowhere = GitCommands.LogInvocation(
@@ -129,7 +149,8 @@ public class BranchVisibilityTests
             10,
             includeHead: false,
             hiddenBranches: hidden,
-            visibleBranches: visible);
+            visibleBranches: visible,
+            namedTips: true);
         Assert.Contains("--stdin", invocation.Arguments);
         Assert.DoesNotContain(invocation.Arguments, argument => argument.StartsWith("refs/", StringComparison.Ordinal));
         Assert.DoesNotContain(invocation.Arguments, argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
@@ -138,6 +159,24 @@ public class BranchVisibilityTests
         Assert.Contains(visible[0], text);
         Assert.Contains(visible[^1], text);
         Assert.EndsWith("\n", text);
+
+        var many = new string[VisibleCommitFilter.NamedTipLimit + 1];
+        for (var i = 0; i < many.Length; i++)
+            many[i] = "refs/heads/keep" + i.ToString("00");
+        var broad = GitCommands.LogInvocation(
+            "repo",
+            0,
+            10,
+            hiddenBranches: ["refs/heads/feature/grass"],
+            visibleBranches: many);
+        Assert.Contains("--branches", broad.Arguments);
+        Assert.Contains("--remotes", broad.Arguments);
+        Assert.Contains("HEAD", broad.Arguments);
+        Assert.DoesNotContain("--tags", broad.Arguments);
+        Assert.DoesNotContain("--stdin", broad.Arguments);
+        Assert.Null(broad.StandardInput);
+        Assert.DoesNotContain(broad.Arguments, argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
+        Assert.DoesNotContain(broad.Arguments, argument => argument.StartsWith("refs/heads/keep", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -282,10 +321,12 @@ public class BranchVisibilityTests
         Assert.Equal(["root", "side-only", "trunk-only"], Subjects(session));
         Assert.DoesNotContain(session.Snapshot().Commits, row => row.Commit.Subject == "feature-only");
         var excluded = LastLog(session);
-        Assert.Contains("--exclude=feature/grass", excluded);
+        Assert.DoesNotContain(excluded, argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
         Assert.DoesNotContain("--tags", excluded);
+        Assert.DoesNotContain("--branches", excluded);
         Assert.Contains("HEAD", excluded);
-        Assert.Contains("--exclude=*/HEAD", excluded);
+        Assert.Contains(trunkRef, excluded);
+        Assert.Contains("refs/remotes/origin/side", excluded);
         Assert.DoesNotContain("--first-parent", excluded);
 
         await session.SetHistoryAsync(HistoryQueryParser.Parse("feature-only"), CancellationToken.None);
@@ -308,12 +349,16 @@ public class BranchVisibilityTests
         Assert.Equal(["root", "trunk-only"], Subjects(session));
         Assert.Equal("Hiding feature/grass and origin/side", session.Snapshot().HistoryLabel);
         Assert.Contains("--first-parent", LastLog(session));
-        Assert.Contains("--exclude=*/HEAD", LastLog(session));
+        Assert.Contains(trunkRef, LastLog(session));
+        Assert.DoesNotContain("--branches", LastLog(session));
+        Assert.DoesNotContain(LastLog(session), argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
 
         await session.SetHiddenBranchesAsync([trunkRef], CancellationToken.None);
         Assert.Equal(["feature-only", "root", "side-only"], Subjects(session));
         Assert.DoesNotContain(LastLog(session), argument => argument == "HEAD");
-        Assert.Contains("--exclude=" + trunk, LastLog(session));
+        Assert.Contains("refs/heads/feature/grass", LastLog(session));
+        Assert.Contains("refs/remotes/origin/side", LastLog(session));
+        Assert.DoesNotContain(LastLog(session), argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
 
         await session.SetHiddenBranchesAsync([], CancellationToken.None);
         Assert.Equal(["feature-only", "root", "side-only", "trunk-only"], Subjects(session));
@@ -343,8 +388,10 @@ public class BranchVisibilityTests
             CancellationToken.None);
         Assert.Equal(["feature-only", "root"], Subjects(session));
         Assert.DoesNotContain(Subjects(session), subject => subject == "trunk-only");
-        Assert.Contains("--exclude=*/HEAD", LastLog(session));
+        Assert.Contains("refs/heads/feature/grass", LastLog(session));
         Assert.Contains("--first-parent", LastLog(session));
+        Assert.DoesNotContain("--branches", LastLog(session));
+        Assert.DoesNotContain(LastLog(session), argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -376,6 +423,9 @@ public class BranchVisibilityTests
         Assert.Contains(subjects, subject => subject.StartsWith("Merge branch", StringComparison.Ordinal));
         Assert.DoesNotContain("feature-only", subjects);
         Assert.Contains("--first-parent", LastLog(session));
+        Assert.Contains("refs/heads/" + trunk, LastLog(session));
+        Assert.DoesNotContain("--branches", LastLog(session));
+        Assert.DoesNotContain(LastLog(session), argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
         var rows = session.Snapshot().Commits;
         Assert.All(rows, row => Assert.Equal(0, row.Lanes.NodeLane));
         Assert.All(rows, row => Assert.True(row.Lanes.LaneCount <= 1));
@@ -419,7 +469,9 @@ public class BranchVisibilityTests
         Assert.DoesNotContain(Subjects(session), subject => subject == "feature-only");
         Assert.Contains(Subjects(session), subject => subject.Contains("kept-stash", StringComparison.Ordinal));
         Assert.DoesNotContain("--tags", LastLog(session));
-        Assert.Contains("--exclude=feature/grass", LastLog(session));
+        Assert.DoesNotContain("--branches", LastLog(session));
+        Assert.DoesNotContain(LastLog(session), argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
+        Assert.Contains("refs/heads/" + trunk, LastLog(session));
         Assert.Contains(kept.Ref, LastLog(session));
     }
 
@@ -444,7 +496,10 @@ public class BranchVisibilityTests
         Assert.Equal(["root"], Subjects(session));
         Assert.Equal("Hiding feature/grass", session.Snapshot().HistoryLabel);
         Assert.Equal(1, session.Snapshot().Commands.Count(command => command.Arguments.Contains("log")));
-        Assert.Contains("--exclude=feature/grass", LastLog(session));
+        Assert.Contains("refs/heads/" + trunk, LastLog(session));
+        Assert.Contains("--first-parent", LastLog(session));
+        Assert.DoesNotContain("--branches", LastLog(session));
+        Assert.DoesNotContain(LastLog(session), argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -588,6 +643,98 @@ public class BranchVisibilityTests
         Assert.Contains("refs/heads/side", hidden);
     }
 
+    [Fact]
+    public async Task Many_visible_branches_drop_a_newer_hidden_commit_while_parsing()
+    {
+        using var repo = new TempRepo();
+        repo.WriteFile("a.txt", "root\n");
+        repo.CommitAll("root");
+        var trunk = repo.CurrentBranch();
+        repo.WriteFile("a.txt", "trunk\n");
+        repo.CommitAll("trunk-only");
+        var tip = repo.RunCapture("rev-parse", "HEAD").Trim();
+        repo.Run("switch", "-c", "feature/grass");
+        repo.WriteFile("c.txt", "feature\n");
+        repo.CommitAll("feature-only");
+        repo.Run("switch", trunk);
+
+        var script = new StringBuilder();
+        for (var i = 0; i < VisibleCommitFilter.NamedTipLimit + 6; i++)
+            script.Append("update refs/heads/keep").Append(i.ToString("00")).Append(' ').Append(tip).Append('\n');
+        UpdateRefs(repo, script.ToString());
+
+        await using var session = await Open(repo);
+        await session.SetHiddenBranchesAsync(["refs/heads/feature/grass"], CancellationToken.None);
+        Assert.Equal(["root", "trunk-only"], Subjects(session));
+        var log = LastLog(session);
+        Assert.Contains("--branches", log);
+        Assert.Contains("--remotes", log);
+        Assert.DoesNotContain("--tags", log);
+        Assert.DoesNotContain("--stdin", log);
+        Assert.DoesNotContain(log, argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
+        Assert.DoesNotContain(log, argument => argument.StartsWith("refs/heads/keep", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_newer_hidden_branch_is_named_away_instead_of_walked()
+    {
+        using var repo = new TempRepo();
+        repo.WriteFile("a.txt", "root\n");
+        repo.CommitAll("root");
+        var trunk = repo.CurrentBranch();
+        var trunkRef = "refs/heads/" + trunk;
+        var tree = repo.RunCapture("rev-parse", "HEAD^{tree}").Trim();
+        var parent = repo.RunCapture("rev-parse", "HEAD").Trim();
+        for (var i = 0; i < 40; i++)
+            parent = repo.RunCapture("commit-tree", tree, "-p", parent, "-m", "hidden-" + i.ToString("00")).Trim();
+        repo.Run("update-ref", "refs/heads/feature/grass", parent);
+
+        await using var session = await Open(repo);
+        await session.SetHiddenBranchesAsync(["refs/heads/feature/grass"], CancellationToken.None);
+        Assert.Equal(["root"], Subjects(session));
+        var log = LastLog(session);
+        Assert.Contains(trunkRef, log);
+        Assert.Contains("--first-parent", log);
+        Assert.DoesNotContain("--branches", log);
+        Assert.DoesNotContain("--stdin", log);
+        Assert.DoesNotContain(log, argument => argument.StartsWith("--exclude=", StringComparison.Ordinal));
+        Assert.DoesNotContain(Subjects(session), subject => subject.StartsWith("hidden-", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Refresh_skips_history_when_only_a_hidden_branch_moves()
+    {
+        using var repo = new TempRepo();
+        repo.WriteFile("a.txt", "root\n");
+        repo.CommitAll("root");
+        var trunk = repo.CurrentBranch();
+        repo.Run("switch", "-c", "feature/grass");
+        repo.WriteFile("c.txt", "feature\n");
+        repo.CommitAll("feature-only");
+        repo.Run("switch", trunk);
+
+        await using var session = await Open(repo);
+        await session.SetHiddenBranchesAsync(["refs/heads/feature/grass"], CancellationToken.None);
+        Assert.Equal(["root"], Subjects(session));
+        var logs = LogCount(session);
+
+        var feature = repo.RunCapture("rev-parse", "feature/grass").Trim();
+        var tree = repo.RunCapture("rev-parse", "feature/grass^{tree}").Trim();
+        var next = repo.RunCapture("commit-tree", tree, "-p", feature, "-m", "hidden-later").Trim();
+        repo.Run("update-ref", "refs/heads/feature/grass", next);
+        await session.RefreshRefsAndStatusAsync(CancellationToken.None);
+        Assert.Equal(logs, LogCount(session));
+        Assert.DoesNotContain(Subjects(session), subject => subject == "hidden-later");
+
+        repo.WriteFile("a.txt", "trunk\n");
+        repo.CommitAll("trunk-only");
+        await session.RefreshRefsAndStatusAsync(CancellationToken.None);
+        Assert.True(LogCount(session) > logs);
+        Assert.Contains("trunk-only", Subjects(session));
+        Assert.DoesNotContain(Subjects(session), subject => subject == "hidden-later");
+        Assert.DoesNotContain(Subjects(session), subject => subject == "feature-only");
+    }
+
     private static void GitIn(TempRepo origin, string directory, params string[] args)
     {
         var command = new List<string> { "-C", directory };
@@ -637,6 +784,9 @@ public class BranchVisibilityTests
 
     private static string[] Subjects(RepositorySession session) =>
         session.Snapshot().Commits.Select(row => row.Commit.Subject).OrderBy(subject => subject, StringComparer.Ordinal).ToArray();
+
+    private static int LogCount(RepositorySession session) =>
+        session.Snapshot().Commands.Count(command => command.Arguments.Contains("log"));
 
     private static IReadOnlyList<string> LastLog(RepositorySession session) =>
         session.Snapshot().Commands.Last(command => command.Arguments.Contains("log")).Arguments;

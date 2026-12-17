@@ -3434,7 +3434,7 @@ public partial class RepositoryViewModel : ViewModelBase
                 }
 
                 var state = _session.Snapshot();
-                if (state.HistoryEnded)
+                if (state.HistoryEnded || HiddenTipOutsideGraph(state, oid))
                     break;
                 var pastCap = state.HistoryCapped;
                 var loaded = await _session.LoadMoreHistoryAsync(pastCap, _lifetime.Token);
@@ -3478,6 +3478,38 @@ public partial class RepositoryViewModel : ViewModelBase
         {
             IsLoadingHistory = false;
         }
+    }
+
+    /// <summary>
+    /// A hidden branch tip is not in the filtered walk, so paging will not find it.
+    /// A visible branch or a visible stash at the same commit still belongs in the graph.
+    /// </summary>
+    private static bool HiddenTipOutsideGraph(SessionState state, string oid)
+    {
+        var hiddenTip = false;
+        foreach (var reference in state.Refs)
+        {
+            if (!string.Equals(reference.Oid, oid, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!BranchVisibility.IsGraphBranch(reference.Name))
+                continue;
+            if (state.HiddenBranches.Contains(reference.Name))
+                hiddenTip = true;
+            else
+                return false;
+        }
+
+        foreach (var stash in state.Stashes)
+        {
+            if (!string.Equals(stash.Sha, oid, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (state.HiddenBranches.Contains(BranchVisibility.StashToken(stash.Sha)))
+                hiddenTip = true;
+            else
+                return false;
+        }
+
+        return hiddenTip;
     }
 
     private async Task<string?> PickRefAsync(string title, string message)

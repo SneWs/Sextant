@@ -32,7 +32,8 @@ public static class BranchVisibility
     public static bool IsRemembered(string name) => IsGraphBranch(name) || IsStashToken(name);
 
     /// <summary>
-    /// Pattern for <c>git log --exclude</c>. It is the name under <c>refs/heads</c> or <c>refs/remotes</c>.
+    /// Short branch name used in the locations caption. Local branches drop <c>refs/heads/</c>.
+    /// Remote-tracking branches drop <c>refs/remotes/</c>.
     /// </summary>
     public static string? ExcludePattern(string refName)
     {
@@ -106,8 +107,10 @@ public static class BranchVisibility
         return added;
     }
 
-    private static bool HidesABranch(IReadOnlySet<string> hidden)
+    public static bool HidesGraphBranch(IEnumerable<string>? hidden)
     {
+        if (hidden is null)
+            return false;
         foreach (var name in hidden)
         {
             if (IsGraphBranch(name))
@@ -116,6 +119,8 @@ public static class BranchVisibility
 
         return false;
     }
+
+    private static bool HidesABranch(IReadOnlySet<string> hidden) => HidesGraphBranch(hidden);
 
     /// <summary>Every graph branch except <paramref name="keep"/>.</summary>
     public static List<string> HiddenExcept(IEnumerable<GitRef> refs, string keep)
