@@ -102,6 +102,77 @@ The publish output includes `sextant.desktop` and the Sextant icon next to the e
 
 To update a build you published yourself, quit Sextant and replace that folder.
 
+### Hyprland
+
+Sextant runs natively on Wayland under Hyprland. Without window rules, two things can misbehave:
+
+- Resizing a window can leave it mostly transparent if Hyprland composites the surface's alpha channel (`force_rgbx` keeps titled windows opaque).
+- Dragging a dock pane opens untitled helper windows for the drag preview and dock targets. If Hyprland tiles, resizes, or focuses those windows, the drag loses pointer capture and the dock targets disappear immediately.
+
+#### Omarchy (`~/.config/hypr/hyprland.lua`)
+
+Add these rules at the bottom of `~/.config/hypr/hyprland.lua` (after `require("default.hypr.toggles")`), then run `hyprctl reload`:
+
+```lua
+-- Exclude Sextant from Omarchy's floating-workspace resize/center open rule
+-- and skip hyprbars on client-side decorated or borderless windows.
+o.window("^Sextant$", {
+  float = true,
+  ["hyprbars:no_bar"] = "csd",
+})
+
+-- Keep titled windows (main window, dialogs, floating dock hosts) opaque on resize.
+hl.window_rule({
+  match = { class = "^Sextant$", title = "^.+$" },
+  force_rgbx = true,
+  opacity = "1.0 override 1.0 override",
+})
+
+-- Keep untitled dock overlay/preview windows floating, frameless, and non-focusing.
+hl.window_rule({
+  match = { class = "^Sextant$", title = "^$" },
+  float = true,
+  no_focus = true,
+  no_initial_focus = true,
+  no_follow_mouse = true,
+  no_anim = true,
+  no_shadow = true,
+  no_blur = true,
+  border_size = 0,
+  decorate = false,
+  ["hyprbars:no_bar"] = true,
+})
+```
+
+On vanilla Hyprland with Lua config, use the two `hl.window_rule` blocks above without the `o.window` call or `hyprbars:no_bar` fields.
+
+#### Standard Hyprland (`~/.config/hypr/hyprland.conf`, Hyprland 0.53+)
+
+```ini
+windowrule {
+  name = sextant-opaque
+  match:class = ^Sextant$
+  match:title = ^.+$
+  force_rgbx = true
+  opacity = 1.0 override 1.0 override
+}
+
+windowrule {
+  name = sextant-dock-helpers
+  match:class = ^Sextant$
+  match:title = ^$
+  float = true
+  no_focus = true
+  no_initial_focus = true
+  no_follow_mouse = true
+  no_anim = true
+  no_shadow = true
+  no_blur = true
+  border_size = 0
+  decorate = false
+}
+```
+
 ## First launch
 
 The empty window offers Open, Clone, and Init. On Windows 11, with a WSL2 distribution installed, it also offers Open from WSL; see [WSL (Windows only)](#wsl-windows-only).

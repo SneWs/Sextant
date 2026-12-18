@@ -10,7 +10,7 @@ The command palette (Ctrl+P, or Command+P on macOS) lists the actions for the op
 
 ## The window
 
-On GNOME, the window uses the desktop's own frame, including that theme's corners and caption buttons. KDE, Cinnamon, Windows, and macOS keep the frame from the desktop too.
+On GNOME, the window uses the desktop's own frame, including that theme's corners and caption buttons. KDE, Cinnamon, Windows, and macOS keep the frame from the desktop too. On Hyprland, add the window rules in [Getting started](getting-started.md#hyprland) so pane dragging and window resizing behave properly.
 
 Under the tabs, the branch bar names the checked-out branch and, when Git knows, how many commits you are ahead of or behind the upstream. The name sits in a rounded pill with a Stash button beside it on the left and a search button beside it on the right, and the group stays centered. The Stash split menu holds the stash variants, and the search button toggles the history search box, the same as the Search menu item. The down and up arrow buttons for Pull and Push sit on the right of the bar. While a command runs, that pill is drawn in the accent color and names the work, with a spinner beside the latest line. Click the label to open the progress. The command that started the work is the headline, and the steps sit under it, each on several lines, with the work in progress at the top and completed steps below. The list scrolls only when those steps do not fit. It stays open when the command finishes. Click outside it, or the X at the top right, to close it. Cancel appears when the command can be cancelled.
 
