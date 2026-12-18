@@ -62,10 +62,13 @@
                         </ScrollViewer>
                         <Button Classes="flat" Content="Show the file" Command="{Binding ShowLfsCommand}" IsVisible="{Binding ShowLfsDownload}" HorizontalAlignment="Left" Margin="0,4,0,0"/>
                     </StackPanel>
-                    <Grid RowDefinitions="*,Auto">
+                    <Grid>
                         <views:CopyListBox x:Name="DiffList" ItemsSource="{Binding DiffRows}" Background="Transparent" IsVisible="{Binding ShowingRows}"
                                            ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                             <views:CopyListBox.Styles>
+                                <Style Selector="views|DiffTextHost ScrollViewer">
+                                    <Setter Property="AllowAutoHide" Value="False"/>
+                                </Style>
                                 <Style Selector="ListBoxItem">
                                     <Setter Property="Padding" Value="0"/>
                                     <Setter Property="HorizontalAlignment" Value="Stretch"/>
@@ -100,7 +103,7 @@
                                     </Border>
                                 </DataTemplate>
                                 <DataTemplate DataType="vm:DiffEditorRow" x:DataType="vm:DiffEditorRow">
-                                    <views:DiffTextHost Editor="{Binding}" Shift="{Binding $parent[views:DiffDocumentView].SideShift}"/>
+                                    <views:DiffTextHost Editor="{Binding}"/>
                                 </DataTemplate>
                                 <DataTemplate DataType="vm:DiffLineRow" x:DataType="vm:DiffLineRow">
                                     <DockPanel>
@@ -116,16 +119,12 @@
                                     <Grid ColumnDefinitions="Auto,*,Auto,Auto,*">
                                         <TextBlock Classes="diff" Text="{Binding LeftNumber}" MinWidth="48" TextAlignment="Right" Opacity="0.55" Margin="8,0,8,0" IsHitTestVisible="False" VerticalAlignment="Center"/>
                                         <Border Grid.Column="1" Background="{Binding LeftBackground}">
-                                            <views:ClipShift Shift="{Binding $parent[views:DiffDocumentView].SideShift}">
-                                                <views:HighlightedText Classes="diff" CopyKey="left" Source="{Binding Left}" Language="{Binding Language}" Padding="8,0" HorizontalAlignment="Left"/>
-                                            </views:ClipShift>
+                                            <views:HighlightedText Classes="diff" CopyKey="left" Source="{Binding Left}" Language="{Binding Language}" Padding="8,0" HorizontalAlignment="Left"/>
                                         </Border>
                                         <Border Grid.Column="2" Width="1" Background="{DynamicResource SystemControlForegroundBaseMediumLowBrush}"/>
                                         <TextBlock Grid.Column="3" Classes="diff" Text="{Binding RightNumber}" MinWidth="48" TextAlignment="Right" Opacity="0.55" Margin="8,0,8,0" IsHitTestVisible="False" VerticalAlignment="Center"/>
                                         <Border Grid.Column="4" Background="{Binding RightBackground}">
-                                            <views:ClipShift Shift="{Binding $parent[views:DiffDocumentView].SideShift}">
-                                                <views:HighlightedText Classes="diff" CopyKey="right" Source="{Binding Right}" Language="{Binding Language}" Padding="8,0" HorizontalAlignment="Left"/>
-                                            </views:ClipShift>
+                                            <views:HighlightedText Classes="diff" CopyKey="right" Source="{Binding Right}" Language="{Binding Language}" Padding="8,0" HorizontalAlignment="Left"/>
                                         </Border>
                                     </Grid>
                                 </DataTemplate>
@@ -242,13 +241,11 @@
                                 </DataTemplate>
                             </views:CopyListBox.DataTemplates>
                         </views:CopyListBox>
-                        <views:MergeEditor Grid.Row="0" IsVisible="{Binding ShowingMerge}"
+                        <views:MergeEditor IsVisible="{Binding ShowingMerge}"
                                            Session="{Binding MergeEdit}"
                                            FilePath="{Binding MergePath}"
                                            ShowBase="{Binding ShowMergeBase}"
                                            ConflictIndex="{Binding MergeConflictIndex}"/>
-                        <ScrollBar x:Name="SideBar" Grid.Row="1" Orientation="Horizontal"
-                                   Minimum="0" AllowAutoHide="False" IsVisible="False"/>
                     </Grid>
                 </DockPanel>
 </UserControl>
