@@ -4384,13 +4384,13 @@ public partial class RepositoryViewModel : ViewModelBase
         if (text is null || skip)
             return [new EditorLine { Kind = EditorLineKind.Empty, SkipCopy = true }];
 
-        var count = LineFold.Count(text);
-        var lines = new List<EditorLine>(count);
-        for (var index = 0; index < count; index++)
+        var pieces = LineFold.EditorPieces(text);
+        var lines = new List<EditorLine>(pieces.Count);
+        for (var index = 0; index < pieces.Count; index++)
         {
             lines.Add(new EditorLine
             {
-                Text = LineFold.Piece(text, index) ?? "",
+                Text = pieces[index],
                 OldNumber = index == 0 ? oldNumber : "",
                 NewNumber = index == 0 ? newNumber : "",
                 Meta = index == 0 ? meta : "",

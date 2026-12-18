@@ -94,6 +94,8 @@ public sealed class DiffVirtualizingPanel : VirtualizingPanel
                 {
                     host.WindowOffset = Math.Max(0, sliceTop - rowTop);
                     var full = host.ContentHeight;
+                    if (full >= 1)
+                        full += host.BarHeight;
                     if (full >= 1 && (slot.Index >= _heights.Length || Math.Abs(_heights[slot.Index] - full) > 0.5))
                     {
                         EnsureHeights(Items.Count);
@@ -572,6 +574,8 @@ public sealed class DiffVirtualizingPanel : VirtualizingPanel
             if (line >= 1)
                 _editorLine = line;
             var full = host?.ContentHeight ?? 0;
+            if (full >= 1 && host is not null)
+                full += host.BarHeight;
             if (full < 1)
                 full = Math.Max(_editorLine, 1) * Math.Max(1, editor.LineCount);
             return SetHeight(index, full);

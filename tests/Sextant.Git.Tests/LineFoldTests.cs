@@ -25,4 +25,20 @@ public class LineFoldTests
         Assert.Null(LineFold.Piece(text, 2));
         Assert.Equal(text, LineFold.Piece(text, 0) + LineFold.Piece(text, 1));
     }
+
+    [Fact]
+    public void Editor_keeps_a_long_line_whole_until_the_editor_limit()
+    {
+        var whole = new string('a', 400) + "TAIL";
+        var pieces = LineFold.EditorPieces(whole);
+        Assert.Single(pieces);
+        Assert.Equal(whole, pieces[0]);
+
+        var split = new string('b', LineFold.EditorColumns) + "END";
+        pieces = LineFold.EditorPieces(split);
+        Assert.Equal(2, pieces.Count);
+        Assert.Equal(new string('b', LineFold.EditorColumns), pieces[0]);
+        Assert.Equal("END", pieces[1]);
+        Assert.Equal(split, string.Concat(pieces));
+    }
 }

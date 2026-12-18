@@ -20,15 +20,13 @@ namespace Sextant.Views;
 
 /// <summary>
 /// One read-only AvaloniaEdit for a diff hunk or a blame file.
+/// The editor draws and highlights the text, and it owns the horizontal scrollbar.
 /// The list around it owns the vertical scroll, so a picture stays in that same scroll.
 /// </summary>
 public sealed class DiffTextHost : Grid
 {
     public static readonly StyledProperty<DiffEditorRow?> EditorProperty =
         AvaloniaProperty.Register<DiffTextHost, DiffEditorRow?>(nameof(Editor));
-
-    public static readonly StyledProperty<double> ShiftProperty =
-        AvaloniaProperty.Register<DiffTextHost, double>(nameof(Shift));
 
     public static readonly StyledProperty<double> WindowOffsetProperty =
         AvaloniaProperty.Register<DiffTextHost, double>(nameof(WindowOffset));
@@ -38,6 +36,7 @@ public sealed class DiffTextHost : Grid
     private Dispatcher? _fontDispatcher;
     private DiffEditorRow? _built;
     private bool _scrollPosted;
+    private double _barHeight = -1;
 
     public DiffTextHost()
     {
@@ -51,13 +50,6 @@ public sealed class DiffTextHost : Grid
     {
         get => GetValue(EditorProperty);
         set => SetValue(EditorProperty, value);
-    }
-
-    /// <summary>Shared sideways shift for a side-by-side diff. Line numbers stay put.</summary>
-    public double Shift
-    {
-        get => GetValue(ShiftProperty);
-        set => SetValue(ShiftProperty, value);
     }
 
     /// <summary>How far into this document the visible slice begins.</summary>
@@ -98,13 +90,31 @@ public sealed class DiffTextHost : Grid
         }
     }
 
+    /// <summary>Height of a visible horizontal scrollbar. The row grows by this so the bar does not cover the last line.</summary>
+    public double BarHeight
+    {
+        get
+        {
+            var height = 0.0;
+            foreach (var editor in _editors)
+            {
+                if (editor.ViewportWidth <= 1 || editor.ExtentWidth <= editor.ViewportWidth + 1)
+                    continue;
+                var bar = HorizontalBar(editor);
+                var measured = bar is { Bounds.Height: > 1 } ? bar.Bounds.Height : 12;
+                if (measured > height)
+                    height = measured;
+            }
+
+            return height;
+        }
+    }
+
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
         if (change.Property == EditorProperty)
             Rebuild();
-        else if (change.Property == ShiftProperty)
-            ApplyShift();
         else if (change.Property == WindowOffsetProperty)
             ApplyOffset();
     }
@@ -117,6 +127,8 @@ public sealed class DiffTextHost : Grid
         DiffFont.Changed += OnFontChanged;
         if (_editors.Count == 0)
             Rebuild();
+        foreach (var editor in _editors)
+            PinScrollBars(editor);
         ApplyTheme();
         Dispatcher.UIThread.Post(InvalidateMeasure, DispatcherPriority.Background);
     }
@@ -151,6 +163,7 @@ public sealed class DiffTextHost : Grid
         var row = Editor;
         if (ReferenceEquals(row, _built))
             return;
+        _barHeight = -1;
         ClearEditors();
         _built = row;
         if (row is null || row.LineCount == 0)
@@ -179,7 +192,6 @@ public sealed class DiffTextHost : Grid
             Children.Add(CreateEditor(row, row.Lines, row.Blame ? NumberMode.Blame : NumberMode.Both));
         }
 
-        ApplyShift();
         ApplyOffset();
         InvalidateMeasure();
     }
@@ -196,7 +208,7 @@ public sealed class DiffTextHost : Grid
             Foreground = this.TryFindResource("SystemControlForegroundBaseHighBrush", ActualThemeVariant, out var foreground) && foreground is IBrush brush
                 ? brush
                 : Brushes.White,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
             WordWrap = false,
             HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
@@ -216,6 +228,10 @@ public sealed class DiffTextHost : Grid
             editor.TextArea.LeftMargins.Add(new ActionMargin(lines));
 
         AttachMenu(editor, row, lines);
+        editor.TemplateApplied += (_, _) => PinScrollBars(editor);
+        editor.TextArea.TextView.VisualLinesChanged += (_, _) => NoteBarHeight();
+        editor.ApplyTemplate();
+        PinScrollBars(editor);
 
         TryInstallGrammar(editor, row.Path);
         editor.Document = new TextDocument(DiffEditorRow.Document(lines));
@@ -389,14 +405,35 @@ public sealed class DiffTextHost : Grid
         }
     }
 
-    private void ApplyShift() => ScrollEditors();
-
     private void ApplyOffset() => ScrollEditors();
+
+    /// <summary>
+    /// The theme draws an auto-hiding bar over the text. Turning that off puts the bar in its own row,
+    /// so the last line stays readable. ApplyTemplate raises this again, so do not call it from here.
+    /// </summary>
+    private static void PinScrollBars(TextEditor editor)
+    {
+        if (editor.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is { AllowAutoHide: true } viewer)
+            viewer.AllowAutoHide = false;
+    }
+
+    private void NoteBarHeight()
+    {
+        var height = BarHeight;
+        if (_barHeight >= 0 && Math.Abs(_barHeight - height) < 0.5)
+            return;
+        _barHeight = height;
+        this.FindAncestorOfType<DiffVirtualizingPanel>()?.InvalidateMeasure();
+    }
+
+    private static ScrollBar? HorizontalBar(TextEditor editor) =>
+        editor.GetVisualDescendants().OfType<ScrollBar>()
+            .FirstOrDefault(bar => bar.Orientation == Avalonia.Layout.Orientation.Horizontal && bar.IsVisible);
 
     private void ScrollEditors()
     {
         foreach (var editor in _editors)
-            Move(editor, Shift, WindowOffset);
+            MoveVertical(editor, WindowOffset);
         if (_scrollPosted)
             return;
         _scrollPosted = true;
@@ -404,19 +441,23 @@ public sealed class DiffTextHost : Grid
         {
             _scrollPosted = false;
             foreach (var editor in _editors)
-                Move(editor, Shift, WindowOffset);
+                MoveVertical(editor, WindowOffset);
         }, DispatcherPriority.Render);
     }
 
-    private static void Move(TextEditor editor, double x, double y)
+    /// <summary>Moves the visible slice. The editor keeps whatever horizontal offset its own scrollbar has.</summary>
+    private static void MoveVertical(TextEditor editor, double y)
     {
-        editor.ScrollToHorizontalOffset(x);
+        var x = editor.HorizontalOffset;
         editor.ScrollToVerticalOffset(y);
-        if (editor.TextArea.TextView is IScrollable scrollable)
-            scrollable.Offset = new Vector(x, y);
+        if (editor.TextArea.TextView is IScrollable scrollable
+            && Math.Abs(scrollable.Offset.Y - y) > 0.5)
+            scrollable.Offset = new Vector(scrollable.Offset.X, y);
         if (editor.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault() is { } inner
-            && (Math.Abs(inner.Offset.X - x) > 0.5 || Math.Abs(inner.Offset.Y - y) > 0.5))
-            inner.Offset = new Vector(x, y);
+            && Math.Abs(inner.Offset.Y - y) > 0.5)
+            inner.Offset = new Vector(inner.Offset.X, y);
+        if (x > 0.5 && editor.HorizontalOffset + 0.5 < x)
+            editor.ScrollToHorizontalOffset(x);
     }
 
     private void OnWheel(object? sender, PointerWheelEventArgs e)

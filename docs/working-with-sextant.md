@@ -99,7 +99,7 @@ Each working-copy file header is a shorter card than that bar and has Stage file
 
 Changed lines can be staged or unstaged one hunk or one line at a time, from the working copy, when the patch is Git's own text. A formatted file-type diff does not offer that, because the lines on screen are not the lines in the repository. See [Configuration](configuration.md) for the formatter.
 
-A large diff waits for Load anyway. A line longer than 256 characters is split so one line does not stall the window.
+A large diff waits for Load anyway. Each diff text area has its own horizontal scrollbar when a line is wider than that area. The line numbers stay put. A line longer than 16,384 characters is split so one line does not stall the window.
 
 PNG, JPG, JPEG, GIF, BMP, WEBP, ICO, SVG, TGA, TIF, and TIFF open as a picture of each side. `.targa` is the same preview as `.tga`. An FBX file shows a clay view of each model, with mesh, vertex, and triangle counts, material names, and animation takes. Hold Ctrl, or Command on macOS, and drag to rotate. The wheel zooms while that key is held. A double-click with the key returns the first angle. A plain wheel scrolls the diff.
 
